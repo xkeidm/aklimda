@@ -1,8 +1,12 @@
-# Aklımda
+<h1 align="center">Aklımda</h1>
 
-<img src="assets/aklimda-icon.png" alt="Aklımda icon" width="96" height="96">
+<p align="center">
+  <img src="assets/aklimda-icon.png" alt="Aklımda icon" width="96" height="96">
+</p>
 
-[Türkçe](README.md) · [English](README.en.md)
+<p align="center">
+  <a href="README.md">Türkçe</a> · <a href="README.en.md">English</a>
+</p>
 
 Aklımda is a local Markdown memory for projects you work on with AI tools. Keep session outcomes, decisions, and open tasks in your own folder. At the start of a new session an agent can run `context` to pick up your project, search history with `ara`, and record what changed with a local Git commit using `kaydet`.
 

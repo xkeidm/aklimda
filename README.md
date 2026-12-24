@@ -1,8 +1,12 @@
-# Aklımda
+<h1 align="center">Aklımda</h1>
 
-<img src="assets/aklimda-icon.png" alt="Aklımda simgesi" width="96" height="96">
+<p align="center">
+  <img src="assets/aklimda-icon.png" alt="Aklımda simgesi" width="96" height="96">
+</p>
 
-[Türkçe](README.md) · [English](README.en.md)
+<p align="center">
+  <a href="README.md">Türkçe</a> · <a href="README.en.md">English</a>
+</p>
 
 Aklımda, yapay zekâ araçlarıyla yürüttüğün projeler için yerel bir Markdown hafızası. Oturum sonuçlarını, kararları ve açık işleri kendi klasöründe tutarsın. Yeni bir oturumda ajan `context` ile kaldığın yeri okuyabilir, `ara` ile geçmişi tarayabilir ve oturum sonunda `kaydet` ile yerel bir Git commit'i oluşturabilir.
 
