@@ -1,0 +1,31 @@
+# Sırlar — bunlar git'e girmemeli
+.env
+*.env
+.env.*
+!.env._orn
+*_orn_*
+id_rsa
+*.pem
+*.key
+secrets/
+
+# Ham sohbet / büyük veri
+*.db
+*.sqlite
+*.db-wal
+*.db-shm
+opencode/
+
+# Ham yakalama kutusu (özet repoya girer, ham veri girmez)
+gelen/*
+!gelen/README.md
+.calisma/
+.obsidian/
+*.tmp
+*.aklimda-tmp-*
+*.aklimda-yedek-*
+
+# Sistem
+.DS_Store
+desktop.ini
+Thumbs.db

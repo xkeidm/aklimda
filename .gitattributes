@@ -1,0 +1,4 @@
+* text=auto eol=lf
+kayitlar/oturumlar/** merge=union
+kayitlar/arsiv/** merge=union
+DURUM.md -merge

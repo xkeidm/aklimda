@@ -1,0 +1,14 @@
+{
+  "name": "aklimda",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local Markdown memory for AI coding agents",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"testler/**/*.test.mjs\""
+  }
+}
