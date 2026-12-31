@@ -322,6 +322,85 @@ test('ara: Türkçe ek soyma ve determinizm', (t) => {
   assert.equal(r1.out, r2.out, 'ara deterministik olmalı');
 });
 
+test('ara ve bul: Node hazır indeksi okur; yenilemeyi Blood yapar ve gerektiğinde Node devralır', (t) => {
+  const { kok, ev } = depoKur(t);
+  const not = 'kayitlar/sistem/node.md';
+  writeFileSync(join(kok, not), '---\ntur: karar\nprojeler: [alpha]\n---\n# Kitap\n\nkitap node\n');
+  const aday = join(kok, 'index.js');
+  const indeks = join(kok, '.calisma', 'indeks.json');
+  const isaret = join(kok, '.calisma', 'blood-cagrildi');
+  const argumanlar = ['kitap', '--proje', 'alpha', '--tur', 'karar', '--limit', '1'];
+  const yenile = [...argumanlar, '--yenile'];
+  const hazir = { AKLIMDA_BLOOD_ARA: process.execPath };
+  writeFileSync(aday, `
+    import assert from 'node:assert/strict';
+    import { createHash } from 'node:crypto';
+    import { readFileSync, statSync, writeFileSync } from 'node:fs';
+    import { basename, dirname, join } from 'node:path';
+    const hedef = process.argv[2];
+    const calisma = dirname(hedef);
+    writeFileSync(join(calisma, 'blood-cagrildi'), 'çağrıldı');
+    assert.match(basename(hedef), /^indeks\\.aklimda-tmp-/);
+    assert.deepEqual(process.argv.slice(3), [
+      'kitap', '--limit', '1', '--refresh', '--proje', 'alpha', '--tur', 'karar',
+    ]);
+    const kok = dirname(calisma);
+    const belgeler = Object.fromEntries(['${not}', 'sablonlar/oturum.md'].map((yol) => {
+      const dosya = join(kok, yol);
+      const st = statSync(dosya, { bigint: true });
+      const metin = readFileSync(dosya, 'utf8');
+      const not = yol === '${not}';
+      return [yol, {
+        mtimeNs: st.mtimeNs.toString(), boyut: Number(st.size),
+        sha256: createHash('sha256').update(metin).digest('hex'),
+        uzunluk: 1, terimler: not ? { kitap: 1, kitab: 1 } : {},
+        tur: not ? 'karar' : '', projeler: not ? ['alpha'] : [], repolar: [],
+      }];
+    }));
+    writeFileSync(hedef, JSON.stringify({ surum: 4, guncelleme: '2027-01-01T00:00:00Z', belgeler }));
+    console.log(JSON.stringify({
+      protocol: 2, documents: 2, eligible: 1, matches: 1,
+      hits: [{ path: '${not}', score: 1.5, matched: ['kitap'], snippet: 'Blood alıntısı' }],
+    }));
+  `);
+
+  const node = calistir(kok, ev, ['ara', ...argumanlar], hazir);
+  assert.equal(node.kod, 0, node.err);
+  assert.match(node.out, /kayitlar\/sistem\/node\.md/);
+  assert.ok(!existsSync(isaret));
+
+  const blood = calistir(kok, ev, ['bul', ...yenile], hazir);
+  assert.equal(blood.kod, 0, blood.err);
+  assert.match(blood.out, /eşleşen: kitap · Blood alıntısı/);
+  assert.ok(existsSync(isaret));
+  const aktarilan = readFileSync(indeks, 'utf8');
+  assert.equal(typeof JSON.parse(aktarilan).belgeler[not].mtimeNs, 'string');
+  rmSync(isaret);
+  const sonraki = calistir(kok, ev, ['ara', ...argumanlar], hazir);
+  assert.equal(sonraki.kod, 0, sonraki.err);
+  assert.doesNotMatch(sonraki.out, /Blood alıntısı/);
+  assert.equal(readFileSync(indeks, 'utf8'), aktarilan);
+  assert.ok(!existsSync(isaret));
+
+  const kapali = calistir(kok, ev, ['ara', ...yenile], { AKLIMDA_BLOOD_ARA: '0' });
+  assert.equal(kapali.kod, 0, kapali.err);
+  assert.equal(kapali.out, node.out);
+
+  const eksik = calistir(kok, ev, ['ara', ...yenile], { AKLIMDA_BLOOD_ARA: join(kok, 'bulunamadi') });
+  assert.equal(eksik.kod, 0, eksik.err);
+  assert.equal(eksik.out, node.out);
+
+  writeFileSync(aday, 'process.exit(9);');
+  const hatali = calistir(kok, ev, ['ara', ...yenile], hazir);
+  assert.equal(hatali.kod, 0, hatali.err);
+  assert.equal(hatali.out, node.out);
+
+  writeFileSync(aday, 'console.log(JSON.stringify({ protocol: 2, documents: 0, eligible: 0, matches: 0, hits: [] }));');
+  const indekssiz = calistir(kok, ev, ['ara', ...yenile], hazir);
+  assert.equal(indekssiz.kod, 0, indekssiz.err);
+  assert.equal(indekssiz.out, node.out);
+});
+
 test('ara: --proje filtresi hem daraltır hem eşleşeni bulur; geçersiz --limit exit 2', (t) => {
   const { kok, ev } = depoKur(t);
   writeFileSync(

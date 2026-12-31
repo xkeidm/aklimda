@@ -59,6 +59,10 @@ Run `node araclar/aklimda.mjs --hafiza ../my-memory kur --en` from the Aklımda 
 
 Prefix each command with `node araclar/aklimda.mjs --hafiza ../my-memory`. Command names and CLI output headings are in Turkish. The English templates under `sablonlar/` keep the metadata keys the CLI expects and let you write the content in English.
 
+### Search engines
+
+Ordinary `ara` and `bul` queries run with Node.js. On Windows, when the optional Blood build is available, `ara --yenile` rebuilds the index with Blood and passes it to subsequent Node searches. Node.js handles the rebuild when Blood is unavailable. [Blood build and usage guide](deneyler/blood-ara/README.md)
+
 ## Privacy and sync
 
 `kaydet` never pulls or pushes. To sync across devices, use a private Git remote of your own and run the Git commands explicitly. Keep credentials and raw chat transcripts out of records. `gizli: true` masks details in some summaries. Access to files, Git history, and any local context shared with an agent depends on the tools you use.

@@ -1,0 +1,9 @@
+Package {
+    name: "aklimda_ara"
+    version: "0.1.0"
+    entry: "aklimda_ara.main"
+    ffi: Ffi {
+        symbols: ["ucol_open_77", "ucol_close_77", "ucol_setAttribute_77", "ucol_strcollUTF8_77"]
+        windows: Link { libs: ["icuin"] }
+    }
+}

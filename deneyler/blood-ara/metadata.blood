@@ -1,0 +1,217 @@
+namespace aklimda_ara
+
+priv enum Field {
+    Scalar(str),
+    List(Vec<str>),
+    Boolean(bool),
+}
+
+priv struct Metadata {
+    fields: Map<str, Field>,
+    body: u64,
+}
+
+priv fn js_space(c: std.text.Char) -> bool {
+    c == '\u{0009}' || c == '\u{000a}' || c == '\u{000b}' || c == '\u{000c}' ||
+        c == '\u{000d}' || c == ' ' || c == '\u{00a0}' || c == '\u{1680}' ||
+        (c >= '\u{2000}' && c <= '\u{200a}') || c == '\u{2028}' || c == '\u{2029}' ||
+        c == '\u{202f}' || c == '\u{205f}' || c == '\u{3000}' || c == '\u{feff}'
+}
+
+priv fn js_trim(text: str) -> str {
+    let start: u64 = 0
+    let end: u64 = 0
+    let offset: u64 = 0
+    for c in text.chars() {
+        let width = std.text.scalar_len(text.byte(offset))
+        if !js_space(c) { end = offset + width }
+        if end == 0 { start = offset + width }
+        offset += width
+    }
+    if end == 0 { return "" }
+    text[start..end].clone()
+}
+
+priv fn trim_comment(text: str) -> str {
+    let was_space = false
+    let end: u64 = 0
+    for c in text.chars() {
+        if c == '#' && was_space { break }
+        was_space = js_space(c)
+        end += std.text.scalar_len(text.byte(end))
+    }
+    js_trim(text[0..end])
+}
+
+priv fn strip_quotes(text: str) -> str {
+    let start: u64 = if text.starts_with("'") || text.starts_with("\"") { 1 } else { 0 }
+    let end = if text.len() > start && (text.ends_with("'") || text.ends_with("\"")) { text.len() - 1 } else { text.len() }
+    text[start..end].clone()
+}
+
+priv fn clean_value(text: str) -> str {
+    if text.starts_with("'") || text.starts_with("\"") {
+        let quote = text[0..1].clone()
+        let end = text.find_from(quote, 1) ?? text.len()
+        return text[1..end].clone()
+    }
+    trim_comment(text)
+}
+
+priv fn parse_field(text: str) -> Field {
+    let value = clean_value(text)
+    if value == "true" { return .Boolean(true) }
+    if value == "false" { return .Boolean(false) }
+    if value.starts_with("[") && value.ends_with("]") {
+        let block = value[1..value.len() - 1].clone()
+        let items: Vec<str> = []
+        for element in block.split(",") {
+            let item = strip_quotes(js_trim(element))
+            if !item.is_empty() { items.push(move item) }
+        }
+        return .List(move items)
+    }
+    .Scalar(move value)
+}
+
+priv fn metadata(lines: Vec<str>) -> Metadata {
+    let fields = Map.new<str, Field>()
+    if lines.is_empty() || js_trim(lines[0]) != "---" { return Metadata { fields, body: 0 } }
+    let end = for i in 1..lines.len() {
+        if js_trim(lines[i]) == "---" { break i }
+    } else { 0u64 }
+    if end == 0 { return Metadata { fields, body: 0 } }
+
+    let i: u64 = 1
+    while i < end {
+        let line = js_trim(lines[i])
+        i += 1
+        if line.is_empty() || line.starts_with("#") || line.starts_with("- ") { continue }
+        let at = line.find(":") ?? line.len()
+        if at == line.len() { continue }
+        let key = js_trim(line[0..at])
+        if key.is_empty() { continue }
+        let raw = js_trim(line[at + 1..line.len()])
+        if raw.is_empty() {
+            let items: Vec<str> = []
+            let next = i
+            while next < end {
+                let item = js_trim(lines[next])
+                if item.is_empty() || item.starts_with("#") {
+                    next += 1
+                    continue
+                }
+                if !item.starts_with("-") { break }
+                let value = clean_value(js_trim(item[1..item.len()]))
+                if !value.is_empty() { items.push(move value) }
+                next += 1
+            }
+            if !items.is_empty() {
+                fields.insert(move key, .List(move items))
+                i = next
+                continue
+            }
+        }
+        fields.insert(move key, parse_field(raw))
+    }
+    Metadata { fields, body: end + 1 }
+}
+
+priv fn tags(value: Option<Field>) -> Vec<str> {
+    match value {
+        .Some(.List(items)) => items.clone(),
+        .Some(.Scalar(item)) => if item.is_empty() { [] } else { [item.clone()] },
+        .Some(.Boolean(true)) => ["true"],
+        _ => [],
+    }
+}
+
+priv fn heading(line: str, prefix: str) -> str {
+    let at = prefix.len()
+    if line.len() <= at || !line.starts_with(prefix) { return "" }
+    if !js_space(std.text.decode_char(line, at).c) { return "" }
+    js_trim(line[at..line.len()])
+}
+
+priv fn first_heading(lines: Vec<str>, start: u64) -> str {
+    for i in start..lines.len() {
+        let text = heading(lines[i], "#")
+        if !text.is_empty() { return text }
+    }
+    ""
+}
+
+priv fn project_key(text: str) -> str {
+    let key = js_trim(text)
+    let ascii = for c in key.chars() {
+        let scalar: u32 = c
+        if scalar > 127 { break false }
+    } else { true }
+    if ascii { return std.text.ascii_lower_str(key) }
+    std.text.lower(key.replace("I\u{0307}", "i").replace("I", "ı").replace("İ", "i"))
+}
+
+priv fn search_lower(text: str) -> str {
+    std.text.lower(text.replace("I", "i").replace("İ", "i").replace("ı", "i"))
+}
+
+priv fn squash_space(text: str) -> str {
+    let result = ""
+    let pending = false
+    for c in text.chars() {
+        if js_space(c) {
+            pending = !result.is_empty()
+        } else {
+            if pending { result.push(" ") }
+            std.text.push_char(mut result, c)
+            pending = false
+        }
+    }
+    result
+}
+
+priv fn project_repo_section(lines: Vec<str>) -> str {
+    let result = ""
+    let started = false
+    for line in lines {
+        let section = heading(line, "##")
+        if !section.is_empty() {
+            if started { break }
+            let key = project_key(section)
+            started = key == "repo" || key == "repolar" || key == "çalışma dizini"
+            continue
+        }
+        if !started { continue }
+        let content = js_trim(line)
+        if !content.is_empty() {
+            if !result.is_empty() { result.push(" · ") }
+            let begins_list = content.len() > 1 && (content.starts_with("-") || content.starts_with("*")) &&
+                js_space(std.text.decode_char(content, 1).c)
+            result.push(if begins_list { js_trim(content[1..content.len()]) } else { content.clone() })
+        }
+    }
+    search_lower(squash_space(result))
+}
+
+priv fn has_review_date(text: str) -> bool {
+    let phrase = "son gözden geçirme:"
+    let normalized = std.text.lower(text)
+    let start: u64 = 0
+    while start < normalized.len() {
+        let at = normalized.find_from(phrase, start) ?? normalized.len()
+        if at == normalized.len() { return false }
+        start = at + phrase.len()
+        let date = js_trim(normalized[start..normalized.len()])
+        if date.len() < 10 { continue }
+        let valid = for i in 0..10 {
+            let byte = date.byte(i)
+            if i == 4 || i == 7 {
+                if byte != 45 { break false }
+            } else if !std.text.is_ascii_digit(byte) {
+                break false
+            }
+        } else { true }
+        if valid { return true }
+    }
+    false
+}

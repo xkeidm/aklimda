@@ -1,0 +1,120 @@
+namespace aklimda_ara
+
+priv extern service Collation {
+    fn open(locale: std.ffi.CStr, mut status: i32) -> std.ffi.Ptr<u8> = "ucol_open_77"
+    fn close(collator: std.ffi.Ptr<u8>) = "ucol_close_77"
+    fn normalize(collator: std.ffi.Ptr<u8>, attribute: i32, value: i32, mut status: i32) = "ucol_setAttribute_77"
+    fn compare(collator: std.ffi.Ptr<u8>, @ptr a: [u8], a_len: i32, @ptr b: [u8], b_len: i32, mut status: i32) -> i32 = "ucol_strcollUTF8_77"
+}
+
+priv fn open_collation() -> std.ffi.Ptr<u8> needs { Collation } {
+    let status: i32 = 0
+    let collator = Collation.open(c"tr", mut status)
+    assert status <= 0
+    // ICU UCOL_NORMALIZATION_MODE and UCOL_ON. Intl.Collator also enables normalization.
+    Collation.normalize(collator, 4, 17, mut status)
+    assert status <= 0
+    collator
+}
+
+priv fn compare_paths(collator: std.ffi.Ptr<u8>, a: str, b: str) -> Ordering needs { Collation } {
+    let status: i32 = 0
+    let compared = Collation.compare(collator, a, a.len().to_i32(), b, b.len().to_i32(), mut status)
+    assert status <= 0
+    if compared < 0 { return .Less }
+    if compared > 0 { return .Greater }
+    .Equal
+}
+
+priv fn snippet_words(query: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let text = ""
+    for c in query.chars() {
+        if js_space(c) {
+            if !text.is_empty() { words.push(search_lower(text)) }
+            text = ""
+        } else if std.text.is_alphanumeric(c) {
+            std.text.push_char(mut text, c)
+        }
+    }
+    if !text.is_empty() { words.push(search_lower(text)) }
+    words
+}
+
+priv fn collapse_links(text: str, image: bool) -> str {
+    let result = ""
+    let marker = if image { "![" } else { "[" }
+    let copied: u64 = 0
+    let offset: u64 = 0
+    while offset < text.len() {
+        let start = text.find_from(marker, offset) ?? text.len()
+        if start == text.len() { break }
+        let label = start + marker.len()
+        let stop = text.find_from("]", label) ?? text.len()
+        offset = label
+        if stop == text.len() || (!image && label == stop) || stop + 1 == text.len() { continue }
+        if text.byte(stop + 1) != 40 { continue }
+        let end = text.find_from(")", stop + 2) ?? text.len()
+        if end == text.len() { continue }
+        result.push(text[copied..start])
+        result.push(text[label..stop])
+        copied = end + 1
+        offset = copied
+    }
+    result.push(text[copied..text.len()])
+    result
+}
+
+priv fn shorten_snippet(text: str) -> str {
+    let stripped = collapse_links(collapse_links(text, true), false)
+        .replace("**", "").replace("__", "").replace("`", "")
+    let cleaned = js_trim(stripped)
+    let start: u64 = 0
+    if cleaned.starts_with("#") || cleaned.starts_with(">") {
+        while start < cleaned.len() && (cleaned.byte(start) == 35 || cleaned.byte(start) == 62) { start += 1 }
+    }
+    let clean = squash_space(cleaned[start..cleaned.len()])
+    let units: u64 = 0
+    let end: u64 = 0
+    let offset: u64 = 0
+    for c in clean.chars() {
+        let scalar: u32 = c
+        units += if scalar > 65535 { 2 } else { 1 }
+        offset += std.text.scalar_len(clean.byte(offset))
+        if units <= 139 { end = offset }
+        if units > 140 {
+            let prefix = clean[0..end].clone()
+            return "${prefix}…"
+        }
+    }
+    clean
+}
+
+priv fn snippet(text: str, words: Vec<str>, terms: Vec<str>) -> str {
+    let lines = text.lines()
+    let start = metadata(lines).body
+    let first = ""
+    let fallback = ""
+    for i in start..lines.len() {
+        let line = js_trim(lines[i])
+        if line.is_empty() { continue }
+        if first.is_empty() { first = line.clone() }
+        if fallback.is_empty() && !line.starts_with("#") { fallback = line.clone() }
+        let normalized = search_lower(line)
+        for word in words {
+            if !stop_word(word) && normalized.contains(word) { return shorten_snippet(line) }
+        }
+    }
+    for i in start..lines.len() {
+        let line = js_trim(lines[i])
+        for token in tokenize(line) {
+            if terms.contains(token) { return shorten_snippet(line) }
+        }
+    }
+    shorten_snippet(if fallback.is_empty() { first.clone() } else { fallback.clone() })
+}
+
+test "snippet prefers a literal match to a stemmed match and cleans links" {
+    let text = "---\ntur: oturum\n---\n# kitap\n> **Kitaplar** [bağlantı](a.md) ![görsel](b.png)"
+    assert snippet(text, snippet_words("kitaplar"), ["kitap"]) == "Kitaplar bağlantı görsel"
+}

@@ -1,0 +1,567 @@
+namespace aklimda_ara
+
+priv const STOP: [str; 44] = [
+    "ve", "bir", "bu", "şu", "o", "da", "de", "ki", "mi", "mı", "mu", "mü", "ne", "için", "ile",
+    "ama", "fakat", "veya", "ya", "yani", "çok", "daha", "en", "her", "hem", "gibi", "kadar",
+    "sonra", "önce", "olarak", "olan", "oldu", "olur", "ise", "eğer", "ancak", "çünkü", "göre",
+    "üzere", "değil", "diye", "şey", "tüm", "bütün",
+]
+
+priv const SUFFIXES: [str; 110] = [
+    "larındaki", "lerindeki", "larından", "lerinden", "larımdan", "lerimden",
+    "larıyla", "leriyle", "larımız", "lerimiz", "larınız", "leriniz",
+    "larım", "lerim", "ların", "lerin", "lardan", "lerden", "larda", "lerde",
+    "ları", "leri", "lar", "ler",
+    "ndaki", "ndeki", "daki", "deki", "taki", "teki",
+    "ından", "inden", "undan", "ünden", "ndan", "nden",
+    "ımız", "imiz", "umuz", "ümüz", "nız", "niz", "nuz", "nüz",
+    "nın", "nin", "nun", "nün",
+    "ında", "inde", "unda", "ünde", "dan", "den", "tan", "ten", "da", "de", "ta", "te",
+    "yla", "yle", "ya", "ye", "la", "le", "ca", "ce", "ça", "çe",
+    "sı", "si", "su", "sü", "ı", "i", "u", "ü",
+    "lık", "lik", "luk", "lük", "lı", "li", "lu", "lü", "sız", "siz", "suz", "süz",
+    "mak", "mek", "mış", "miş", "muş", "müş", "ıyor", "iyor", "uyor", "üyor", "acak", "ecek",
+    "dir", "dır", "dur", "dür", "tir", "tır", "tur", "tür",
+]
+
+priv fn harden(c: std.text.Char) -> str {
+    match c {
+        'b' => "p",
+        'c' => "ç",
+        'd' => "t",
+        'g' | 'ğ' => "k",
+        _ => "",
+    }
+}
+
+priv fn soften(c: std.text.Char) -> str {
+    match c {
+        'p' => "b",
+        'ç' => "c",
+        't' => "d",
+        'k' => "g",
+        _ => "",
+    }
+}
+
+priv fn stem(token: str, length: u64, alphabetic: bool) -> str {
+    if !alphabetic || length < 4 { return token.clone() }
+    let end = token.len()
+    let remaining = length
+    for _round in 0..2 {
+        if remaining < 4 { break }
+        let best_length: u64 = 0
+        let best_bytes: u64 = 0
+        for suffix in SUFFIXES {
+            if suffix.len() > end || !token[0..end].ends_with(suffix) { continue }
+            let suffix_length = std.text.len(suffix)
+            if suffix_length > best_length && remaining >= suffix_length + 3 {
+                best_length = suffix_length
+                best_bytes = suffix.len()
+            }
+        }
+        if best_length == 0 { break }
+        end -= best_bytes
+        remaining -= best_length
+    }
+    let result = token[0..end].clone()
+    if end != token.len() {
+        let last = std.text.char_start_before(result, result.len())
+        let hard = harden(std.text.decode_char(result, last).c)
+        if !hard.is_empty() {
+            let base = result[0..last].clone()
+            base.push(hard)
+            return base
+        }
+    }
+    result
+}
+
+priv fn variants(term: str) -> Vec<str> {
+    let result: Vec<str> = [term.clone()]
+    let last = std.text.char_start_before(term, term.len())
+    let letter = std.text.decode_char(term, last).c
+    let hard = harden(letter)
+    let soft = soften(letter)
+    let head = term[0..last].clone()
+    if !hard.is_empty() { result.push("$head$hard") }
+    if !soft.is_empty() { result.push("$head$soft") }
+    if letter == 'k' { result.push("${head}ğ") }
+    result
+}
+
+priv fn stop_word(token: str) -> bool {
+    for word in STOP {
+        if token == word { return true }
+    }
+    false
+}
+
+priv fn add_token(token: str, length: u64, alphabetic: bool, mut result: Vec<str>) {
+    if length < 2 || length > 48 { return }
+    if stop_word(token) { return }
+    result.push(stem(token, length, alphabetic))
+}
+
+priv fn tokenize(text: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let word = ""
+    let length: u64 = 0
+    let alphabetic = true
+    for c in text.chars() {
+        if std.text.is_alphanumeric(c) {
+            if length <= 48 {
+                let lower: std.text.Char = if c == 'I' || c == 'İ' || c == 'ı' { 'i' } else { std.text.lower_char(c) }
+                std.text.push_char(mut word, lower)
+            }
+            if length <= 48 {
+                let scalar: u32 = c
+                length += if scalar > 65535 { 2 } else { 1 }
+                alphabetic = alphabetic && std.text.is_alphabetic(c)
+            }
+        } else {
+            add_token(word, length, alphabetic, mut result)
+            word = ""
+            length = 0
+            alphabetic = true
+        }
+    }
+    add_token(word, length, alphabetic, mut result)
+    result
+}
+
+@derive(std.Json)
+priv struct Document {
+    boyut: u64,
+    mtimeNs: str,
+    sha256: str,
+    uzunluk: u64,
+    terimler: Map<str, u64>,
+    replaces: Vec<str>,
+    tur: str,
+    projeler: Vec<str>,
+    repolar: Vec<str>,
+    card_name: str,
+    card_title: str,
+    card_repo: str,
+}
+
+@derive(std.Json)
+priv struct Index {
+    surum: u64 = 4,
+    root: str,
+    guncelleme: str,
+    belgeler: Map<str, Document>,
+}
+
+priv fn make_document(text: str, path: str, size: u64, modified: i64) -> Document {
+    let terms = Map.new<str, u64>()
+    let tokens = tokenize(text)
+    for token in tokens {
+        for variant in variants(token) {
+            let frequency = terms.get(variant) ?? 0
+            terms.insert(variant.clone(), frequency + 1)
+        }
+    }
+    let lines = text.lines()
+    let data = metadata(lines)
+    let body = data.body
+    let fields = data.fields
+    let type_field = fields.remove("tur")
+    let has_kind = match type_field {
+        .Some(.Scalar(value)) => !value.is_empty(),
+        .Some(.List(_)) | .Some(.Boolean(true)) => true,
+        _ => false,
+    }
+    let kind = match type_field {
+        .Some(.Scalar(value)) => value.clone(),
+        _ => "",
+    }
+    let projects = tags(fields.remove("projeler"))
+    let repos = tags(fields.remove("repolar"))
+    let replaces: Vec<str> = []
+    if path.starts_with("kararlar/") && !path[9..path.len()].contains("/") {
+        for item in tags(fields.remove("yerine_gecer")) {
+            let name = std.path.file_name(js_trim(item)) ?? ""
+            if !name.is_empty() { replaces.push(move name) }
+        }
+    }
+    let card_name = ""
+    let card_title = ""
+    let card_repo = ""
+    if path.starts_with("projeler/") && !path[9..path.len()].contains("/") && kind != "indeks" {
+        if has_kind || has_review_date(text) {
+            card_name = path[9..path.len() - 3].clone()
+            let heading = first_heading(lines, body)
+            card_title = if heading.is_empty() { card_name.clone() } else { heading.clone() }
+            card_repo = project_repo_section(lines)
+        }
+    }
+    Document {
+        boyut: size, mtimeNs: "$modified", sha256: std.enc.hex_str(std.crypto.sha256(text)),
+        uzunluk: tokens.len(), terimler: terms, replaces, tur: kind, projeler: projects, repolar: repos,
+        card_name, card_title, card_repo,
+    }
+}
+
+priv fn skip_directory(name: str) -> bool {
+    name == ".git" || name == ".calisma" || name == ".obsidian" || name == "gelen" || name == "node_modules"
+}
+
+priv fn collect(root: str, folder: str, mut previous: Map<str, Document>, mut documents: Map<str, Document>, mut updated: u64)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let directory = if folder.is_empty() { root.clone() } else { std.path.join(root, folder) }
+    for entry in std.sys.Fs.list(directory)? {
+        let name = entry.name
+        let relative = if folder.is_empty() { name.clone() } else { "$folder/$name" }
+        if entry.kind == .Dir && !skip_directory(name) {
+            collect(root, relative, mut previous, mut documents, mut updated)?
+        }
+        if entry.kind != .File || !name.ends_with(".md") { continue }
+        let file = std.path.join(directory, name)
+        let info = std.sys.Fs.stat(file)?
+        let modified = info.modified.ns
+        let cached = previous.remove(relative)
+        if cached is .Some(old) {
+            if old.boyut == info.len && old.mtimeNs == "$modified" {
+                documents.insert(move relative, move old)
+                continue
+            }
+        }
+        let content = std.sys.Fs.read_text(file)?
+        let document = make_document(content, relative, info.len, modified)
+        documents.insert(move relative, move document)
+        updated += 1
+    }
+}
+
+priv fn read_index(path: str, root: str, refresh: bool) -> Map<str, Document> needs { std.sys.Fs } {
+    if !refresh {
+        let read: Option<str> = try std.sys.Fs.read_text(path)
+        if read is .Some(text) {
+            let decoded: Option<Index> = try std.json.decode<Index>(text)
+            if decoded is .Some(index) && index.surum == 4 && index.root == root {
+                return index.belgeler
+            }
+        }
+    }
+    Map.new()
+}
+
+priv struct ProjectScope {
+    active: bool,
+    aliases: Vec<str>,
+    card: str,
+}
+
+priv struct Card {
+    path: str,
+    name: str,
+    title: str,
+    repo: str,
+}
+
+priv fn repo_mentions(section: str, target: str) -> bool {
+    for marker in ["/$target", "\\$target"] {
+        let offset: u64 = 0
+        while offset < section.len() {
+            let at = section.find_from(marker, offset) ?? section.len()
+            if at == section.len() { break }
+            offset = at + marker.len()
+            if offset == section.len() { return true }
+            let c = std.text.decode_char(section, offset).c
+            if js_space(c) || c == '`' || c == ')' || c == '\'' || c == '"' || c == ']' {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn scope_for(project: str, documents: Map<str, Document>) -> ProjectScope {
+    let target = project_key(project)
+    if target.is_empty() { return ProjectScope { active: false, aliases: [], card: "" } }
+    let cards: Vec<Card> = []
+    documents.for_each { path, doc =>
+        if !doc.card_name.is_empty() {
+            cards.push(Card {
+                path: path.clone(), name: project_key(doc.card_name),
+                title: project_key(doc.card_title), repo: doc.card_repo.clone(),
+            })
+        }
+    }
+    let selected = cards.len()
+    let title_match = cards.len()
+    let title_count: u64 = 0
+    for i in 0..cards.len() {
+        if cards[i].name == target { selected = i }
+        if cards[i].title == target {
+            title_match = i
+            title_count += 1
+        }
+    }
+    if selected == cards.len() && title_count > 0 {
+        if title_count > 1 { return ProjectScope { active: true, aliases: [], card: "" } }
+        selected = title_match
+    }
+    if selected == cards.len() {
+        let repo = search_lower(target)
+        let count: u64 = 0
+        for i in 0..cards.len() {
+            if repo_mentions(cards[i].repo, repo) {
+                selected = i
+                count += 1
+            }
+        }
+        if count != 1 { selected = cards.len() }
+    }
+    let aliases: Vec<str> = [target.clone()]
+    if selected == cards.len() { return ProjectScope { active: true, aliases, card: "" } }
+    let card = cards[selected]
+    if !aliases.contains(card.name) { aliases.push(card.name.clone()) }
+    let shared = for i in 0..cards.len() {
+        if i != selected && (cards[i].name == card.title || cards[i].title == card.title) { break true }
+    } else { false }
+    if !shared && !aliases.contains(card.title) { aliases.push(card.title.clone()) }
+    ProjectScope { active: true, aliases, card: card.path.clone() }
+}
+
+priv fn eligible_for(path: str, document: Document, scope: ProjectScope, kind: str, stale: Set<str>) -> bool {
+    if stale.contains(path) || (!kind.is_empty() && search_lower(document.tur) != kind) { return false }
+    if !scope.active || path == scope.card { return true }
+    let labels = if document.projeler.is_empty() { document.repolar.clone() } else { document.projeler.clone() }
+    if labels.is_empty() { return false }
+    for label in labels {
+        if !scope.aliases.contains(project_key(label)) { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Hit {
+    path: str,
+    score: f64,
+    matched: Vec<str>,
+    snippet: str,
+}
+
+@derive(std.Json)
+priv struct Results {
+    protocol: u64 = 2,
+    documents: u64,
+    eligible: u64,
+    matches: u64,
+    hits: Vec<Hit>,
+}
+
+priv fn query_variants(query: Vec<str>) -> Vec<str> {
+    let terms: Vec<str> = []
+    for token in query {
+        for term in variants(token) {
+            if !terms.contains(term) { terms.push(term.clone()) }
+        }
+    }
+    terms
+}
+
+priv fn query_roots(query: str) -> Vec<str> {
+    let roots: Vec<str> = []
+    for token in tokenize(query) {
+        if !roots.contains(token) { roots.push(token.clone()) }
+    }
+    roots
+}
+
+priv fn matched_roots(query: Vec<str>, document: Document) -> Vec<str> {
+    let matched: Vec<str> = []
+    for token in query {
+        for term in variants(token) {
+            if document.terimler.contains(term) {
+                matched.push(token.clone())
+                break
+            }
+        }
+    }
+    matched
+}
+
+priv fn search(query: Vec<str>, terms: Vec<str>, documents: Map<str, Document>, options: SearchOptions) -> Results
+    needs { Collation } {
+    let stale = Set.new<str>()
+    documents.for_each { path, document =>
+        for replacement in document.replaces {
+            let target = "kararlar/$replacement"
+            if target != path { stale.insert(move target) }
+        }
+    }
+    let scope = scope_for(options.project, documents)
+    let kind = search_lower(options.kind)
+    let length_sum: u64 = 0
+    let eligible: u64 = 0
+    let df = Vec.filled(terms.len(), 0u64)
+    let included = Set.new<str>()
+    documents.for_each { path, document =>
+        if eligible_for(path, document, scope, kind, stale) {
+            included.insert(path.clone())
+            eligible += 1
+            length_sum += document.uzunluk
+            for i in 0..terms.len() {
+                if document.terimler.contains(terms[i]) { df[i] += 1 }
+            }
+        }
+    }
+    let hits: Vec<Hit> = []
+    let count = eligible.to_f64()
+    let average = if length_sum == 0 { 1.0 } else { length_sum.to_f64() / count }
+    documents.for_each { path, document =>
+        if included.contains(path) {
+            let score = 0.0
+            let norm = 1.5 * (1.0 - 0.75 + (0.75 * document.uzunluk.to_f64()) / average)
+            for i in 0..terms.len() {
+                let frequency = document.terimler.get(terms[i]) ?? 0
+                if frequency > 0 {
+                    let n = df[i].to_f64()
+                    let idf = std.f64.ln(1.0 + (count - n + 0.5) / (n + 0.5))
+                    let tf = frequency.to_f64()
+                    score += idf * ((tf * 2.5) / (tf + norm))
+                }
+            }
+            if score > 0.0 {
+                hits.push(Hit { path: path.clone(), score, matched: matched_roots(query, document), snippet: "" })
+            }
+        }
+    }
+    if hits.len() > 1 {
+        let collator = open_collation()
+        defer Collation.close(collator)
+        hits.sort_by { a, b =>
+            if a.score > b.score { .Less }
+            else if a.score < b.score { .Greater }
+            else { compare_paths(collator, a.path, b.path) }
+        }
+    }
+    let matches = hits.len()
+    let shown = hits.slice(0, std.num.min(options.limit, matches))
+    Results { documents: documents.len(), eligible, matches, hits: shown }
+}
+
+priv struct SearchOptions {
+    project: str = "",
+    kind: str = "",
+    limit: u64 = 10,
+    refresh: bool = false,
+}
+
+priv fn parse_options(args: Vec<str>) -> Option<SearchOptions> {
+    let options = SearchOptions {}
+    let i: u64 = 3
+    while i < args.len() {
+        let argument = args[i]
+        i += 1
+        if argument == "--refresh" || argument == "--yenile" {
+            options.refresh = true
+            continue
+        }
+        let equals = argument.find("=") ?? argument.len()
+        let name = argument[0..equals].clone()
+        let value = if equals < argument.len() {
+            js_trim(argument[equals + 1..argument.len()])
+        } else if i < args.len() && !args[i].starts_with("--") {
+            let value = js_trim(args[i])
+            i += 1
+            value
+        } else { "" }
+        match name {
+            "--proje" => {
+                if value.is_empty() { return .None }
+                options.project = move value
+            },
+            "--tur" => { options.kind = move value },
+            "--limit" => {
+                let limit = std.num.parse_u64(value) ?? 0
+                if limit < 1 || limit > 200 { return .None }
+                options.limit = limit
+            },
+            _ => { return .None },
+        }
+    }
+    .Some(move options)
+}
+
+priv fn run(root: str, cache: str, query: str, query_terms: Vec<str>, options: SearchOptions)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Collation } fails { std.sys.IoError, std.Malformed } {
+    let resolved = std.sys.Fs.resolve(root)?
+    let previous = read_index(cache, resolved, options.refresh)
+    let documents = Map.new<str, Document>()
+    let updated: u64 = 0
+    collect(resolved, "", mut previous, mut documents, mut updated)?
+    let terms = query_variants(query_terms)
+    let result = search(query_terms, terms, documents, options)
+    let words = snippet_words(query)
+    for i in 0..result.hits.len() {
+        let text = std.sys.Fs.read_text(std.path.join(resolved, result.hits[i].path)) ?? ""
+        result.hits[i].snippet = snippet(text, words, terms)
+    }
+    if updated > 0 || !previous.is_empty() || options.refresh {
+        let timestamp = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+        let index = Index { root: move resolved, guncelleme: move timestamp, belgeler: move documents }
+        std.sys.write_text(cache, std.json.encode(index))?
+    }
+    std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Collation } {
+        let args = std.os.args()
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln("Usage: aklimda_ara <memory-directory> <index-file> <query> [--proje <name>] [--tur <type>] [--limit <n>] [--refresh]")
+            return 2
+        }
+        let .Some(options) = parse_options(args) else {
+            std.sys.Stdio.eprintln("Invalid search options.")
+            return 2
+        }
+        let query_terms = query_roots(args[2])
+        if query_terms.is_empty() {
+            std.sys.Stdio.eprintln("Query has no searchable terms.")
+            return 2
+        }
+        let result: Option<()> = try run(args[0], args[1], args[2], query_terms, options)
+        if result.is_none() {
+            std.sys.Stdio.eprintln("Unable to complete search.")
+            return 2
+        }
+        0
+    }
+}
+
+test "Turkish normalization and stemming" {
+    let words = tokenize("İŞLER ve kitaplarımdan, kaydı, SQLITE 2027")
+    assert words.len() == 5
+    assert words[0] == "işler"
+    assert words[1] == "kitaplarim"
+    assert words[2] == "kayt"
+    assert words[3] == "sql"
+    assert words[4] == "2027"
+}
+
+test "replacement list is read from the front matter" {
+    let fields = metadata("---\nyerine_gecer:\n  - 'first.md'\n  - second.md # comment\n---\n".lines()).fields
+    let names = tags(fields.remove("yerine_gecer"))
+    assert names.len() == 2
+    assert names[0] == "first.md"
+    assert names[1] == "second.md"
+}
+
+test "BM25 selects the higher-frequency short note and skips replaced decisions" {
+    let documents = Map.new<str, Document>()
+    documents.insert("a.md", make_document("kedi kedi", "a.md", 0, 0))
+    documents.insert("b.md", make_document("kedi köpek", "b.md", 0, 0))
+    documents.insert("kararlar/old.md", make_document("kedi", "kararlar/old.md", 0, 0))
+    documents.insert("kararlar/new.md", make_document("---\nyerine_gecer: [old.md]\n---\n", "kararlar/new.md", 0, 0))
+    let query = query_roots("kedi")
+    let result = provide { Collation } { search(query, query_variants(query), documents, SearchOptions {}) }
+    assert result.eligible == 3
+    assert result.hits.len() == 2
+    assert result.hits[0].path == "a.md"
+}

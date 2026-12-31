@@ -59,6 +59,10 @@ Aklımda kaynak klasöründe `node araclar/aklimda.mjs --hafiza ../hafizam kur` 
 
 Her komutu `node araclar/aklimda.mjs --hafiza ../hafizam` ile çağır. Komut adları ve çıktı başlıkları Türkçe. İngilizce kayıt yazmak için `sablonlar/*.en.md` dosyalarını kullanabilirsin.
 
+### Arama motorları
+
+Normal `ara` ve `bul` çağrıları Node.js ile çalışır. Windows'ta isteğe bağlı Blood derlemesi hazırsa `ara --yenile` tam indeksi Blood ile kurar ve sonraki Node aramalarına devreder. Blood kullanılamazsa Node.js yenilemeyi tamamlar. [Blood derleme ve kullanım kılavuzu](deneyler/blood-ara/README.md)
+
 ## Gizlilik ve eşitleme
 
 `kaydet` çekme veya gönderme yapmaz. Cihazlar arasında eşitlemek istersen kendine ait özel bir Git uzak deposu kullan ve Git komutlarını açıkça çalıştır. Şifreleri ve ham sohbet dökümlerini kayıtlara koyma. `gizli: true` bazı özetlerde ayrıntıları maskeler. Dosyaya, Git geçmişine ve ajana verilen yerel bağlama erişim yine kullandığın araçların izinlerine bağlıdır.

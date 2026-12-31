@@ -19,7 +19,7 @@ import {
 import { join, dirname, resolve, relative, basename, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const MOTOR = fileURLToPath(import.meta.url);
 const KAYNAK = resolve(dirname(MOTOR), '..');
@@ -2291,8 +2291,14 @@ function tokenize(metin) {
   return tokenler;
 }
 
+function indeksDosyaDamgasi(st) {
+  return typeof st.mtimeNs === 'bigint'
+    ? { mtimeNs: st.mtimeNs.toString(), boyut: Number(st.size) }
+    : { mtimeMs: st.mtimeMs, boyut: st.size };
+}
+
 /** Tek dosyanın indeks kaydı: tf haritası (varyantlarla) + uzunluk + filtre alanları. */
-function indeksBelgesi(metin, st, hash) {
+function indeksBelgesi(metin, damga, hash) {
   const tokenler = tokenize(metin);
   const terimler = {};
   for (const kok of tokenler) {
@@ -2301,8 +2307,7 @@ function indeksBelgesi(metin, st, hash) {
   const { veri } = frontMatter(metin);
   const dizi = (v) => (Array.isArray(v) ? v : v ? [v] : []);
   return {
-    mtimeMs: st.mtimeMs,
-    boyut: st.size,
+    ...damga,
     sha256: hash,
     uzunluk: tokenler.length,
     terimler,
@@ -2353,14 +2358,16 @@ function indeksGuncelle(zorla = false) {
   let okunamayan = 0;
   for (const yol of mdDosyalar(KOK)) {
     const rel = gorece(yol);
-    let st;
+    const e = eski.belgeler[rel];
+    const nanosaniye = typeof e?.mtimeNs === 'string';
+    let damga;
     try {
-      st = statSync(yol);
+      damga = indeksDosyaDamgasi(statSync(yol, nanosaniye ? { bigint: true } : undefined));
     } catch {
       continue;
     }
-    const e = eski.belgeler[rel];
-    if (!zorla && e && e.mtimeMs === st.mtimeMs && e.boyut === st.size) {
+    const ayniZaman = nanosaniye ? e.mtimeNs === damga.mtimeNs : e?.mtimeMs === damga.mtimeMs;
+    if (!zorla && e && ayniZaman && e.boyut === damga.boyut) {
       belgeler[rel] = e;
       ayni++;
       continue;
@@ -2375,11 +2382,11 @@ function indeksGuncelle(zorla = false) {
     }
     const hash = sha256(metin);
     if (!zorla && e && e.sha256 === hash) {
-      belgeler[rel] = { ...e, mtimeMs: st.mtimeMs, boyut: st.size };
+      belgeler[rel] = { ...e, ...damga };
       tazelenen++;
       continue;
     }
-    belgeler[rel] = indeksBelgesi(metin, st, hash);
+    belgeler[rel] = indeksBelgesi(metin, damga, hash);
     degisen++;
   }
   const indeks = { surum: INDEKS_SURUM, guncelleme: new Date().toISOString(), belgeler };
@@ -2460,21 +2467,63 @@ function aramaSnippet(rel, kelimeler, qKokler = [], qTokenler = []) {
   }
 }
 
-/** `ara` / `bul`: BM25 sıralı sonuç listesi. Salt okunur çıktı; indeks git dışı. */
-function ara(sorgu, { limit = ARAMA_LIMIT, proje = '', tur = '' } = {}) {
-  if (!sorgu) {
-    console.error(
-      'Kullanım: node araclar/aklimda.mjs --hafiza <dizin> ara "kelime" [--proje <ad>] [--tur <tur>] [--limit N] [--yenile]',
-    );
-    process.exitCode = 2;
-    return;
+/** Blood tam yenileme yapar; tamamlanan indeks sonraki Node aramalarına devredilir. */
+function bloodArama(sorgu, { limit, proje, tur }) {
+  const tercih = process.env.AKLIMDA_BLOOD_ARA?.trim();
+  if (tercih === '0') return null;
+  const varsayilan = process.platform === 'win32' ? 'aklimda_ara.exe' : 'aklimda_ara';
+  const motor = tercih ? resolve(tercih) : join(KAYNAK, 'deneyler', 'blood-ara', varsayilan);
+  if (!existsSync(motor)) return null;
+
+  const gecici = join(CALISMA, 'indeks.aklimda-tmp-' + randomUUID());
+  try {
+    mkdirSync(CALISMA, { recursive: true });
+    const args = [KOK, gecici, sorgu, '--limit', String(limit), '--refresh'];
+    if (proje) args.push('--proje', proje);
+    if (tur) args.push('--tur', tur);
+    const cevap = JSON.parse(execFileSync(motor, args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      timeout: 30_000,
+      maxBuffer: 8 * 1024 * 1024,
+    }));
+    if (!cevap || cevap.protocol !== 2) return null;
+    const { documents, eligible, matches, hits } = cevap;
+    if (![documents, eligible, matches].every((n) => Number.isSafeInteger(n) && n >= 0)
+      || documents < eligible || eligible < matches
+      || !Array.isArray(hits) || hits.length !== Math.min(matches, limit)
+      || !hits.every((hit) => hit && typeof hit.path === 'string' && Number.isFinite(hit.score)
+        && Array.isArray(hit.matched) && hit.matched.every((kok) => typeof kok === 'string')
+        && typeof hit.snippet === 'string')) return null;
+    const aktarilan = JSON.parse(oku(gecici));
+    const belgeler = aktarilan?.belgeler;
+    if (aktarilan?.surum !== INDEKS_SURUM || !belgeler || typeof belgeler !== 'object'
+      || Array.isArray(belgeler)) return null;
+    const kayitlar = Object.values(belgeler);
+    if (kayitlar.length !== documents || !kayitlar.every((b) => b
+      && typeof b.mtimeNs === 'string' && /^-?\d+$/.test(b.mtimeNs)
+      && Number.isSafeInteger(b.boyut) && b.boyut >= 0 && /^[0-9a-f]{64}$/i.test(b.sha256)
+      && Number.isSafeInteger(b.uzunluk) && b.uzunluk >= 0 && b.terimler && typeof b.terimler === 'object'
+      && typeof b.tur === 'string' && Array.isArray(b.projeler) && Array.isArray(b.repolar))) return null;
+    renameSync(gecici, INDEKS_YOLU);
+    return {
+      toplam: documents,
+      belge: eligible,
+      eslesme: matches,
+      sonuclar: hits.map(({ path, score, matched, snippet }) => ({
+        rel: path, puan: score, eslesen: matched, alinti: snippet,
+      })),
+    };
+  } catch {
+    return null;
+  } finally {
+    try { unlinkSync(gecici); } catch { /* başarıyla taşınmış ya da hiç yazılmamış olabilir */ }
   }
-  if (!tokenize(sorgu).length) {
-    console.error('✖ Sorguda anlamlı kelime yok (yalnız durakli/noktalama). Farklı bir kelime dene.');
-    process.exitCode = 2;
-    return;
-  }
-  const g = indeksGuncelle(BAYRAKLAR.has('--yenile'));
+}
+
+function nodeArama(sorgu, { limit, proje, tur, yenile }) {
+  const g = indeksGuncelle(yenile);
   if (g.degisen || g.tazelenen || g.silinen) {
     console.error(
       `! indeks güncellendi: ${g.degisen} yeniden, ${g.tazelenen} mtime, ${g.silinen} silinmiş; toplam ${g.toplam} belge`,
@@ -2493,6 +2542,32 @@ function ara(sorgu, { limit = ARAMA_LIMIT, proje = '', tur = '' } = {}) {
     .split(/\s+/)
     .map((s) => s.replace(/[^\p{L}\p{N}]/gu, ''))
     .filter(Boolean);
+  return {
+    toplam, belge, eslesme: sonuclar.length,
+    sonuclar: sonuclar.slice(0, limit).map((sonuc) => ({
+      ...sonuc, alinti: aramaSnippet(sonuc.rel, kelimeler, qKokler, qTokenler),
+    })),
+  };
+}
+
+/** `ara` / `bul`: BM25 sıralı sonuç listesi. Salt okunur çıktı; indeks git dışı. */
+function ara(sorgu, { limit = ARAMA_LIMIT, proje = '', tur = '' } = {}) {
+  if (!sorgu) {
+    console.error(
+      'Kullanım: node araclar/aklimda.mjs --hafiza <dizin> ara "kelime" [--proje <ad>] [--tur <tur>] [--limit N] [--yenile]',
+    );
+    process.exitCode = 2;
+    return;
+  }
+  const qKokler = [...new Set(tokenize(sorgu))];
+  if (!qKokler.length) {
+    console.error('✖ Sorguda anlamlı kelime yok (yalnız durakli/noktalama). Farklı bir kelime dene.');
+    process.exitCode = 2;
+    return;
+  }
+  const secenekler = { limit, proje, tur, yenile: BAYRAKLAR.has('--yenile') };
+  const blood = secenekler.yenile ? bloodArama(sorgu, secenekler) : null;
+  const { sonuclar, belge, toplam, eslesme } = blood ?? nodeArama(sorgu, secenekler);
   const L = [];
   const kokMetni = qKokler.length && qKokler.join(' ') !== aramaKucuk(sorgu).trim() ? ` → ${qKokler.join(' ')}` : '';
   L.push(`# ara — "${sorgu}"${kokMetni}`);
@@ -2500,17 +2575,17 @@ function ara(sorgu, { limit = ARAMA_LIMIT, proje = '', tur = '' } = {}) {
     `Kökler: ${qKokler.length ? qKokler.join(', ') : '—'} · Kapsam: ${proje ? `proje=${proje}` : 'tümü'}${tur ? ` · tür=${tur}` : ''}`,
   );
   L.push(
-    `${toplam} belge · ${belge} filtreye uygun · ${sonuclar.length} eşleşme` +
-      `${sonuclar.length > limit ? ` (ilk ${limit})` : ''}` +
+    `${toplam} belge · ${belge} filtreye uygun · ${eslesme} eşleşme` +
+      `${eslesme > limit ? ` (ilk ${limit})` : ''}` +
       `${proje ? ` · proje=${proje}` : ''}${tur ? ` · tür=${tur}` : ''}`,
   );
   L.push('');
-  if (!sonuclar.length) {
+  if (!eslesme) {
     L.push('_Eşleşme yok._ Farklı bir kelime dene; gerekirse `ara --yenile`.');
   }
-  for (const [i, s] of sonuclar.slice(0, limit).entries()) {
+  for (const [i, s] of sonuclar.entries()) {
     L.push(`${i + 1}. ${s.puan.toFixed(2)}  ${s.rel}`);
-    const sn = aramaSnippet(s.rel, kelimeler, qKokler, qTokenler);
+    const sn = s.alinti;
     const etiket = s.eslesen?.length ? `eşleşen: ${s.eslesen.join(', ')} · ` : '';
     if (etiket || sn) L.push(`   ${etiket}${sn}`);
   }
